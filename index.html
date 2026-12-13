@@ -228,25 +228,84 @@ function escapeHtml(s){
   return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")
     .replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
-function computeDistribution(evals,fid){var c={Baixo:0,Moderado:0,Alto:0,"Crítico":0,"N/A":0},tot=0;evals.forEach(function(e){var r=(e.results||[]).find(function(r){return r.id===fid;});if(r){c[r.level]=(c[r.level]||0)+1;tot++;}});return{c:c,tot:tot};}
-function fmtDist(evals,fid){var d=computeDistribution(evals,fid);if(!d.tot)return"—";var t=d.tot,p=[],lc={"Baixo":"#22C55E","Moderado":"#F59E0B","Alto":"#F97316","Crítico":"#EF4444"};var ls={"Baixo":"B","Moderado":"M","Alto":"A","Crítico":"C"};Object.keys(lc).forEach(function(lv){if(d.c[lv])p.push('<span style="color:'+lc[lv]+'">'+(ls[lv])+':'+Math.round(d.c[lv]/t*100)+'%</span>');});return p.join(" ");}
+function computeDistribution(evals,fid){var c={Baixo:0,Moderado:0,Alto:0,"Crítico":0,"Sem exposição":0},tot=0;evals.forEach(function(e){var r=(e.results||[]).find(function(r){return r.id===fid;});if(r){var lv=isSemExp(r.level)?SEMEXP:r.level;c[lv]=(c[lv]||0)+1;tot++;}});return{c:c,tot:tot};}
+function fmtDist(evals,fid){var d=computeDistribution(evals,fid);if(!d.tot)return"—";var t=d.tot,p=[],lc={"Baixo":"#22C55E","Moderado":"#F59E0B","Alto":"#F97316","Crítico":"#EF4444","Sem exposição":"#64748b"};var ls={"Baixo":"B","Moderado":"M","Alto":"A","Crítico":"C","Sem exposição":"SE"};Object.keys(lc).forEach(function(lv){if(d.c[lv])p.push('<span style="color:'+lc[lv]+'">'+(ls[lv])+':'+Math.round(d.c[lv]/t*100)+'%</span>');});return p.join(" ");}
 function getHierarchy(medida){var m=(medida||"").toLowerCase();if(/(eliminat|cessac|suprimir|remover|acabar|proibir|extinguir)/.test(m))return"Eliminação";if(/(substitu|reestrutur|redesenh|reformular|reorganizar|rodízi|enriquecimento)/.test(m))return"Substituição";if(/(infraestru|sistema integrado|ferramenta|plataforma|layout|espaço f)/.test(m))return"Engenharia";return"Administrativa";}
-function fmtAvg(avg,comma){if(avg==null)return"N/A";var s=avg.toFixed(2);return comma?s.replace(".",","):s;}
+function fmtAvg(avg,comma){if(avg==null)return"—";var s=avg.toFixed(2);return comma?s.replace(".",","):s;}
 function sc(v,rev){return(v!=null&&v!=="na")?(rev?6-v:v):null;}
+/* ══ SEM EXPOSIÇÃO (perguntas de trabalho remoto com "Não se aplica") ══
+   - Nunca é pontuação zero nem nível de risco: é ausência de exposição declarada.
+   - Avaliações antigas gravadas como "N/A" são convertidas na leitura (normResults). */
+var SEMEXP="Sem exposição";
+function isSemExp(l){return l===SEMEXP||l==="N/A";}
+function fatorRemoto(fid){return GM_Q.some(function(q){return q.f===fid&&q.remote===true;});}
+function normResults(res){return(res||[]).map(function(r){if(r&&r.level==="N/A"){var o={};for(var k in r)o[k]=r[k];o.level=SEMEXP;o.avg=null;o.semExp=true;o.color="#475569";o.bg="#f1f5f9";o.bd="#cbd5e1";return o;}return r;});}
+function hideAvg(r){return !!(r&&r.parcial&&r.n<3);}
+function fmtAvgRel(r,comma){return hideAvg(r)?"n&lt;3":fmtAvg(r.avg,comma);}
+/* Regime declarado no cadastro do setor: true (tem teletrabalho/trabalho isolado), false (não tem), null (não informado) */
+function setorTeleFlag(evals){
+  var cs=(S.catalogo&&S.catalogo.setores)||{},ce=(S.catalogo&&S.catalogo.empresas)||{},vals={};
+  (evals||[]).forEach(function(e){
+    var st=null;
+    if(e.empresaId&&e.setorId&&cs[e.empresaId]&&cs[e.empresaId][e.setorId]){st=cs[e.empresaId][e.setorId];}
+    else{
+      var en=(e.empresa||"").trim().toLowerCase(),sn=(e.setor||"").trim().toLowerCase(),empId=e.empresaId&&cs[e.empresaId]?e.empresaId:null;
+      if(!empId)Object.keys(ce).forEach(function(id){if(((ce[id]||{}).nome||"").trim().toLowerCase()===en)empId=id;});
+      if(empId){var ss=cs[empId]||{};Object.keys(ss).forEach(function(k){if(((ss[k]||{}).nome||"").trim().toLowerCase()===sn)st=ss[k];});}
+    }
+    if(st&&typeof st.teletrabalho==="boolean")vals[st.teletrabalho?"s":"n"]=1;
+  });
+  if(vals.s)return true;if(vals.n)return false;return null;
+}
+/* Divergência entre cadastro e respostas — só para fatores com perguntas remotas */
+function teleAlerta(r,tele){
+  if(!r||!fatorRemoto(r.id))return null;
+  if(tele===true&&r.semExp)return"O cadastro do setor indica teletrabalho/trabalho isolado, mas todos os respondentes marcaram Não se aplica.";
+  if(tele===false&&r.n>0)return"O cadastro indica setor sem teletrabalho/trabalho isolado, mas "+r.n+" respondente(s) responderam às perguntas de trabalho remoto.";
+  return null;
+}
+/* Textos de observação gerados para relatórios e inventário */
+function semExpObs(r,tele,individual){
+  var t=individual?"Colaborador(a) declarou trabalho exclusivamente presencial (Não se aplica). "
+    :(r.N?(r.nNA+" de "+r.N+" respondente"+(r.N>1?"s":"")+" declar"+(r.nNA>1?"aram":"ou")+" trabalho exclusivamente presencial (Não se aplica). "):"");
+  t+="Fator mantido no inventário de riscos; reavaliar se houver adoção de teletrabalho ou trabalho isolado.";
+  if(!individual){
+    if(tele===false)t+=" Regime confirmado pelo cadastro da empresa (setor sem teletrabalho/trabalho isolado).";
+    else if(tele===true)t+=" ⚠ Divergência: o cadastro do setor indica teletrabalho/trabalho isolado — verificar com a empresa antes de registrar sem exposição.";
+    else t+=" Regime de trabalho do setor não informado no cadastro.";
+  }
+  return t;
+}
+function parcialObs(r,tele){
+  if(!r||!r.parcial)return"";
+  var pct=r.N?Math.round(r.n/r.N*100):0;
+  var t="Resultado baseado em "+r.n+" de "+r.N+" respondentes expostos ("+pct+"%); os demais declararam trabalho exclusivamente presencial.";
+  if(r.n<3)t+=" Menos de 3 expostos: média omitida para preservar o anonimato.";
+  if(tele===false)t+=" ⚠ Divergência: o cadastro indica setor sem teletrabalho/trabalho isolado.";
+  return t;
+}
 function classify(avg){
   if(avg<=2)return{level:"Baixo",color:"#22C55E",bg:"#052e16",bd:"#166534"};
   if(avg<=3)return{level:"Moderado",color:"#F59E0B",bg:"#451a03",bd:"#92400e"};
   if(avg<=4)return{level:"Alto",color:"#F97316",bg:"#431407",bd:"#c2410c"};
   return{level:"Crítico",color:"#EF4444",bg:"#450a0a",bd:"#b91c1c"};
 }
-function lColor(l){return{"N/A":"#64748b",Baixo:"#22C55E",Moderado:"#F59E0B",Alto:"#F97316",Crítico:"#EF4444"}[l]||"#fff";}
-function lBg(l){return{"N/A":"#1e293b",Baixo:"#052e16",Moderado:"#451a03",Alto:"#431407",Crítico:"#450a0a"}[l]||"#0d1b2a";}
-function lBd(l){return{"N/A":"#334155",Baixo:"#166534",Moderado:"#92400e",Alto:"#c2410c",Crítico:"#b91c1c"}[l]||"#1e3a5f";}
-function lIcon(l){return{"N/A":"⚫",Baixo:"🟢",Moderado:"🟡",Alto:"🟠",Crítico:"🔴"}[l]||"";}
+function lColor(l){return{"Sem exposição":"#475569","N/A":"#475569",Baixo:"#22C55E",Moderado:"#F59E0B",Alto:"#F97316",Crítico:"#EF4444"}[l]||"#fff";}
+function lBg(l){return{"Sem exposição":"#f1f5f9","N/A":"#f1f5f9",Baixo:"#052e16",Moderado:"#451a03",Alto:"#431407",Crítico:"#450a0a"}[l]||"#0d1b2a";}
+function lBd(l){return{"Sem exposição":"#cbd5e1","N/A":"#cbd5e1",Baixo:"#166534",Moderado:"#92400e",Alto:"#c2410c",Crítico:"#b91c1c"}[l]||"#1e3a5f";}
+function lIcon(l){return{"Sem exposição":"⚪","N/A":"⚪",Baixo:"🟢",Moderado:"🟡",Alto:"🟠",Crítico:"🔴"}[l]||"";}
 function initials(n){if(!n)return"?";var p=n.trim().split(" ");return(p[0][0]+(p.length>1?p[p.length-1][0]:"")).toUpperCase();}
 function getWorstLevel(results){var o=["Crítico","Alto","Moderado","Baixo"];for(var i=0;i<o.length;i++){if(results.some(function(r){return r.level===o[i];}))return o[i];}return"Baixo";}
-function computeResults(ans){return GM_FACTORS.map(function(f){var sc2=GM_Q.filter(function(q){return q.f===f.id;}).map(function(q){return sc(ans[q.id],q.rev);}).filter(function(v){return v!=null;});if(!sc2.length){return{id:f.id,name:f.name,cons:f.cons,avg:null,level:"N/A",color:"#64748b",bg:"#1e293b",bd:"#334155"};}var avg=sc2.reduce(function(a,b){return a+b;},0)/sc2.length;var c=classify(avg);return{id:f.id,name:f.name,cons:f.cons,avg:avg,level:c.level,color:c.color,bg:c.bg,bd:c.bd};});}
-function computeConsolidated(evals){return GM_FACTORS.map(function(f){var avgs=evals.map(function(e){var r=(e.results||[]).find(function(r){return r.id===f.id;});return r&&r.avg!=null?r.avg:null;}).filter(function(v){return v!=null;});if(!avgs.length){return{id:f.id,name:f.name,cons:f.cons,avg:null,level:"N/A",color:"#64748b",bg:"#1e293b",bd:"#334155",n:0};}var avg=avgs.reduce(function(a,b){return a+b;},0)/avgs.length;var c=classify(avg);return{id:f.id,name:f.name,cons:f.cons,avg:avg,level:c.level,color:c.color,bg:c.bg,bd:c.bd,n:avgs.length};});}
+function computeResults(ans){return GM_FACTORS.map(function(f){var sc2=GM_Q.filter(function(q){return q.f===f.id;}).map(function(q){return sc(ans[q.id],q.rev);}).filter(function(v){return v!=null;});if(!sc2.length){return{id:f.id,name:f.name,cons:f.cons,avg:null,level:SEMEXP,semExp:true,color:"#475569",bg:"#f1f5f9",bd:"#cbd5e1"};}var avg=sc2.reduce(function(a,b){return a+b;},0)/sc2.length;var c=classify(avg);return{id:f.id,name:f.name,cons:f.cons,avg:avg,level:c.level,color:c.color,bg:c.bg,bd:c.bd};});}
+/* n = respondentes com pontuação no fator · nNA = respondentes sem exposição · N = total do grupo */
+function computeConsolidated(evals){return GM_FACTORS.map(function(f){
+  var N=0,nNA=0,avgs=[];
+  evals.forEach(function(e){var r=(e.results||[]).find(function(r){return r.id===f.id;});if(!r)return;N++;if(r.avg!=null)avgs.push(r.avg);else if(isSemExp(r.level))nNA++;});
+  var o={id:f.id,name:f.name,cons:f.cons,N:N,nNA:nNA,n:avgs.length};
+  if(!avgs.length){o.avg=null;o.level=SEMEXP;o.semExp=true;o.color=lColor(SEMEXP);o.bg=lBg(SEMEXP);o.bd=lBd(SEMEXP);return o;}
+  var avg=avgs.reduce(function(a,b){return a+b;},0)/avgs.length;var c=classify(avg);
+  o.avg=avg;o.level=c.level;o.color=c.color;o.bg=c.bg;o.bd=c.bd;o.parcial=nNA>0;return o;
+});}
 function getTopRisk(results){var r=results.filter(function(r){return r.level==="Crítico";});if(!r.length)r=results.filter(function(r){return r.level==="Alto";});if(!r.length)return null;return r.sort(function(a,b){return b.avg-a.avg;})[0];}
 function getFiltered(){
   return S.evals.filter(function(e){
@@ -288,8 +347,8 @@ function pageAnswered(ans,qs){return qs.every(function(q){return ans[q.id]!=null
 function answeredCount(ans){return GM_Q.filter(function(q){return ans[q.id]!=null;}).length;}
 function badge(level,avg){return'<span class="badge mono" style="background:'+lBg(level)+';border:1px solid '+lBd(level)+';color:'+lColor(level)+'">'+(avg!=null?avg.toFixed(2)+' · ':'')+level+'</span>';}
 function riskPill(level){return'<span class="risk-pill" style="background:'+lBg(level)+';color:'+lColor(level)+'">'+lIcon(level)+' '+level+'</span>';}
-function probMap(l){return{"N/A":"N/A",Baixo:"Improvável",Moderado:"Pouco Provável",Alto:"Provável",Crítico:"Muito Provável"}[l]||l;}
-function sevMap(l){return{"N/A":"N/A",Baixo:"Baixa",Moderado:"Moderada",Alto:"Alta",Crítico:"Alta"}[l]||"Moderada";}
+function probMap(l){return{"Sem exposição":"—","N/A":"—",Baixo:"Improvável",Moderado:"Pouco Provável",Alto:"Provável",Crítico:"Muito Provável"}[l]||l;}
+function sevMap(l){return{"Sem exposição":"—","N/A":"—",Baixo:"Baixa",Moderado:"Moderada",Alto:"Alta",Crítico:"Alta"}[l]||"Moderada";}
 
 /* MultiSelect nativo */
 function multiSelect(id,label,items,selected,invalidItems){
@@ -355,22 +414,23 @@ function buildReportHTML(ev,cfg){
   var alto=results.filter(function(r){return r.level==="Alto";});
   var mod=results.filter(function(r){return r.level==="Moderado";});
   var analise='A análise dos dados coletados ';
-  if(!hasCrit){if(mod.length){analise+='indica um ambiente predominantemente saudável, sem fatores em nível Alto ou Crítico. Foram identificados <strong>'+mod.length+' fator(es) em nível Moderado</strong>: '+mod.map(function(r){return r.name;}).join(', ')+', recomendando-se ações preventivas e monitoramento contínuo.';}else{analise+='indica um ambiente de trabalho saudável sob a perspectiva psicossocial. Todos os 13 domínios avaliados apresentaram escores na faixa <strong>Baixo</strong>.';}}
+  if(!hasCrit){if(mod.length){analise+='indica um ambiente predominantemente saudável, sem fatores em nível Alto ou Crítico. Foram identificados <strong>'+mod.length+' fator(es) em nível Moderado</strong>: '+mod.map(function(r){return r.name;}).join(', ')+', recomendando-se ações preventivas e monitoramento contínuo.';}else{analise+='indica um ambiente de trabalho saudável sob a perspectiva psicossocial. Todos os '+results.filter(function(r){return r.avg!=null;}).length+' fatores com exposição apresentaram escores na faixa <strong>Baixo</strong>.';}}
   else{analise+='revela a presença de fatores de risco psicossocial que requerem atenção. ';if(crit.length)analise+='Foram identificados <strong>'+crit.length+' fator(es) em nível Crítico</strong>: '+crit.map(function(r){return r.name;}).join(', ')+'. ';if(alto.length)analise+='Foram identificados <strong>'+alto.length+' fator(es) em nível Alto</strong>: '+alto.map(function(r){return r.name;}).join(', ')+'. ';if(mod.length)analise+='Adicionalmente, <strong>'+mod.length+' fator(es) em nível Moderado</strong>: '+mod.map(function(r){return r.name;}).join(', ')+'.';}
+  var semE=results.filter(function(r){return isSemExp(r.level);});if(semE.length)analise+=' '+(semE.length>1?'Os fatores ':'O fator ')+semE.map(function(r){return r.name;}).join(', ')+(semE.length>1?' foram registrados':' foi registrado')+' como <strong>sem exposição identificada</strong>, pois o(a) colaborador(a) declarou trabalho exclusivamente presencial.';
   analise+='<br><br>O levantamento foi realizado com o(a) trabalhador(a) <strong>'+nCol+'</strong>, exercendo a função de <strong>'+cargo+'</strong> no setor de <strong>'+setor+'</strong>.';
   var conclusao=hasCrit?'Com base nos resultados obtidos, conclui-se que os fatores psicossociais identificados com nível de risco <strong>ALTO</strong> ou <strong>CRÍTICO</strong> devem ser obrigatoriamente incluídos no plano de ação corretivo do PGR, com prazo definido, nos termos da NR-01 e da Portaria MTE nº 1.419/2024.':'Com base nos resultados obtidos, conclui-se que, na data desta avaliação, os fatores psicossociais analisados não exigem plano de ação corretivo imediato. Permanecem registrados no inventário de riscos sob monitoramento e ações preventivas. Recomenda-se nova avaliação em prazo não superior a 12 meses.';
   var blk12='<div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:14px 0"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">O que é a Portaria MTE nº 1.419/2024?</div><p style="font-size:9.5pt;margin:0 0 8px">Em 2024, o Ministério do Trabalho e Emprego atualizou a Norma Regulamentadora nº 1 (NR-1), que trata da gestão de riscos no trabalho. As empresas também precisam identificar, avaliar e tratar os riscos psicossociais — fatores do ambiente de trabalho que podem afetar a saúde mental, como sobrecarga, falta de reconhecimento, assédio ou falta de clareza sobre as funções.</p><p style="font-size:9.5pt;margin:0">Essa exigência passa a valer oficialmente a partir de 26/05/2026 e deve constar no Programa de Gerenciamento de Riscos (PGR) da empresa, da mesma forma que já acontece com riscos físicos, químicos ou ergonômicos. Este relatório é a resposta de <strong>'+empresa+'</strong> a essa exigência legal.</p></div><div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:0 0 14px"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Por que aplicamos este questionário</div><p style="font-size:9.5pt;margin:0 0 8px">Este questionário foi aplicado para entender como o ambiente de trabalho é percebido no dia a dia: carga de tarefas, apoio da liderança, clareza das funções, relações entre colegas e outros fatores que afetam a saúde mental.</p><p style="font-size:9.5pt;margin:0">O objetivo não é avaliar o desempenho profissional. É um instrumento de prevenção, usado para identificar pontos do ambiente de trabalho que precisam de atenção — e para cumprir a exigência legal da NR-1.</p></div>';
-  var blk34='<div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:14px 0"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Como interpretar os resultados</div><p style="font-size:9.5pt;margin:0 0 8px">Os fatores avaliados foram classificados em quatro níveis: Baixo, Moderado, Alto e Crítico. Baixo e Moderado indicam pontos que continuam sendo monitorados; Alto e Crítico indicam fatores que entram no plano de ação corretivo, com prazo definido.</p><p style="font-size:9.5pt;margin:0">Um nível Alto ou Crítico em um fator não significa uma situação de crise — indica um ponto específico do ambiente de trabalho que precisa de atenção prioritária.</p></div><div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:0 0 14px"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Por que priorizamos os níveis Alto e Crítico</div><p style="font-size:9.5pt;margin:0 0 8px">Todos os 13 fatores psicossociais avaliados — independentemente do nível — fazem parte do inventário de riscos, conforme exige a NR-01 (item 1.5.3.1.1). Cada um foi pontuado, classificado e documentado, inclusive os que estão em nível Baixo ou Moderado.</p><p style="font-size:9.5pt;margin:0">A diferença está na urgência da resposta: Baixo é monitorado periodicamente; Moderado recebe ações preventivas; Alto e Crítico exigem plano de ação corretivo, com prazo, responsável e indicador de acompanhamento.</p></div>';
+  var blk34='<div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:14px 0"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Como interpretar os resultados</div><p style="font-size:9.5pt;margin:0 0 8px">Os fatores avaliados foram classificados em quatro níveis: Baixo, Moderado, Alto e Crítico. Baixo e Moderado indicam pontos que continuam sendo monitorados; Alto e Crítico indicam fatores que entram no plano de ação corretivo, com prazo definido.</p><p style="font-size:9.5pt;margin:0">Um nível Alto ou Crítico em um fator não significa uma situação de crise — indica um ponto específico do ambiente de trabalho que precisa de atenção prioritária.</p></div><div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:0 0 14px"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Por que priorizamos os níveis Alto e Crítico</div><p style="font-size:9.5pt;margin:0 0 8px">Todos os 13 fatores psicossociais avaliados — independentemente do nível — fazem parte do inventário de riscos, conforme exige a NR-01 (item 1.5.3.1.1). Os fatores com exposição foram pontuados, classificados e documentados, inclusive os que estão em nível Baixo ou Moderado. Fatores sem exposição identificada (por exemplo, trabalho remoto em equipes 100% presenciais) permanecem no inventário, registrados com a respectiva justificativa.</p><p style="font-size:9.5pt;margin:0">A diferença está na urgência da resposta: Baixo é monitorado periodicamente; Moderado recebe ações preventivas; Alto e Crítico exigem plano de ação corretivo, com prazo, responsável e indicador de acompanhamento.</p></div>';
   var recs=RECS[worst]||RECS.Baixo;
   var h='<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>Relatório — '+empresa+'</title>';
-  h+='<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;font-size:11pt;color:#1a1a1a;background:#fff;line-height:1.55}.page{max-width:210mm;margin:0 auto;padding:18mm 16mm}.header{border-bottom:3px solid #1d4ed8;padding-bottom:14px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-start}.logo{font-size:22pt;font-weight:700;color:#1d4ed8}.logo span{color:#1e3a5f}.logo-sub{font-size:9pt;color:#64748b;margin-top:3px}.nr-badge{background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;padding:5px 10px;font-size:9pt;color:#1d4ed8;font-weight:600;text-align:right;line-height:1.5}h1{font-size:15pt;font-weight:700;color:#0f172a;margin-bottom:4px}.subtitle{font-size:9pt;color:#64748b;margin-bottom:20px}h2{font-size:12pt;font-weight:700;color:#1d4ed8;margin:22px 0 10px;padding-bottom:4px;border-bottom:1px solid #e2e8f0}p{margin-bottom:8px;text-align:justify;font-size:10.5pt}ul{margin:0 0 10px 18px;font-size:10.5pt}li{margin-bottom:4px}table{width:100%;border-collapse:collapse;font-size:10pt;margin-bottom:12px}th{background:#1e3a5f;color:#fff;padding:7px 9px;text-align:left;font-weight:600;font-size:9pt}td{padding:6px 9px;border:1px solid #e2e8f0;vertical-align:top}tr:nth-child(even) td{background:#f8fafc}.b-b{background:#dcfce7;color:#15803d;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-m{background:#fef9c3;color:#ca8a04;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-a{background:#ffedd5;color:#c2410c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-c{background:#fee2e2;color:#b91c1c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.cbox{border-radius:7px;padding:14px;margin:14px 0;border:2px solid}.cbox-ok{background:#f0fdf4;border-color:#16a34a}.cbox-rk{background:#fef2f2;border-color:#dc2626}.cbox-title{font-weight:700;font-size:11pt;margin-bottom:6px}.sign{margin-top:40px;text-align:center}.sign-line{border-top:1px solid #334155;width:260px;margin:0 auto 6px;padding-top:6px}.footer{margin-top:28px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:8pt;color:#64748b;text-align:center}@media print{body{font-size:10pt}.page{padding:10mm 12mm}}.cbox{page-break-inside:avoid}h2{page-break-after:avoid}h3{page-break-after:avoid}tr{page-break-inside:avoid}table{page-break-inside:auto}</style></head><body><div class="page">';
+  h+='<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;font-size:11pt;color:#1a1a1a;background:#fff;line-height:1.55}.page{max-width:210mm;margin:0 auto;padding:18mm 16mm}.header{border-bottom:3px solid #1d4ed8;padding-bottom:14px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-start}.logo{font-size:22pt;font-weight:700;color:#1d4ed8}.logo span{color:#1e3a5f}.logo-sub{font-size:9pt;color:#64748b;margin-top:3px}.nr-badge{background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;padding:5px 10px;font-size:9pt;color:#1d4ed8;font-weight:600;text-align:right;line-height:1.5}h1{font-size:15pt;font-weight:700;color:#0f172a;margin-bottom:4px}.subtitle{font-size:9pt;color:#64748b;margin-bottom:20px}h2{font-size:12pt;font-weight:700;color:#1d4ed8;margin:22px 0 10px;padding-bottom:4px;border-bottom:1px solid #e2e8f0}p{margin-bottom:8px;text-align:justify;font-size:10.5pt}ul{margin:0 0 10px 18px;font-size:10.5pt}li{margin-bottom:4px}table{width:100%;border-collapse:collapse;font-size:10pt;margin-bottom:12px}th{background:#1e3a5f;color:#fff;padding:7px 9px;text-align:left;font-weight:600;font-size:9pt}td{padding:6px 9px;border:1px solid #e2e8f0;vertical-align:top}tr:nth-child(even) td{background:#f8fafc}.b-b{background:#dcfce7;color:#15803d;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-n{display:inline-block;text-align:center;line-height:1.25;background:#f1f5f9;color:#475569;font-weight:700;padding:2px 6px;border-radius:4px;font-size:8pt;border:1px solid #cbd5e1}.b-m{background:#fef9c3;color:#ca8a04;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-a{background:#ffedd5;color:#c2410c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-c{background:#fee2e2;color:#b91c1c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.cbox{border-radius:7px;padding:14px;margin:14px 0;border:2px solid}.cbox-ok{background:#f0fdf4;border-color:#16a34a}.cbox-rk{background:#fef2f2;border-color:#dc2626}.cbox-title{font-weight:700;font-size:11pt;margin-bottom:6px}.sign{margin-top:40px;text-align:center}.sign-line{border-top:1px solid #334155;width:260px;margin:0 auto 6px;padding-top:6px}.footer{margin-top:28px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:8pt;color:#64748b;text-align:center}@media print{body{font-size:10pt}.page{padding:10mm 12mm}}.cbox{page-break-inside:avoid}h2{page-break-after:avoid}h3{page-break-after:avoid}tr{page-break-inside:avoid}table{page-break-inside:auto}</style></head><body><div class="page">';
   h+='<div class="header"><div><div class="logo">Psico<span>SST</span></div><div class="logo-sub">Avaliação de Riscos Psicossociais Ocupacionais</div></div><div class="nr-badge">NR-1 · Portaria MTE nº 1.419/2024<br>Subitem 1.5.3.1.4 · GRO/PGR<br>Vigência: 26/05/2026</div></div>';
   h+='<h1>RELATÓRIO DE AVALIAÇÃO DOS RISCOS PSICOSSOCIAIS NO TRABALHO</h1><div class="subtitle">Avaliação: '+dataAval+' &nbsp;|&nbsp; Emissão: '+dataRel+'</div>';
   h+='<h2>1. Identificação</h2><table>';
   [['Empresa',empresa],['CNPJ',cnpj],['Colaborador Avaliado',nCol],['Setor / Departamento',setor],['GHE — Grupo Homogêneo de Exposição',setor],['Cargo / Função',cargo],['Responsável Técnico',resp||'—'],['Registro Profissional',registro||'—'],['Data da Avaliação',dataAval],['Data do Relatório',dataRel]].forEach(function(r){h+='<tr><td style="width:38%;font-weight:600;background:#f8fafc">'+r[0]+'</td><td>'+r[1]+'</td></tr>';});
-  h+='</table>'+blk12+'<h2>2. Metodologia</h2><p>Instrumento: Guia de Fatores de Riscos Psicossociais Relacionados ao Trabalho (MTE 2025) — 13 domínios psicossociais.</p><table><tr><th>Nível</th><th>Pontuação</th><th>Descrição</th></tr><tr><td><span class="b-b">BAIXO</span></td><td>≤ 2,00</td><td>Situação adequada; sem evidências de risco significativo.</td></tr><tr><td><span class="b-m">MODERADO</span></td><td>≤ 3,00</td><td>Indícios de risco; monitoramento e ações preventivas recomendados.</td></tr><tr><td><span class="b-a">ALTO</span></td><td>≤ 4,00</td><td>Risco relevante; necessidade de inclusão no PGR e ações corretivas.</td></tr><tr><td><span class="b-c">CRÍTICO</span></td><td>&gt; 4,00</td><td>Risco grave; ação imediata obrigatória e inclusão no PGR.</td></tr></table>'+blk34;
-  h+='<h2>3. Resultados</h2><table><tr><th style="width:30%">Fator Psicossocial</th><th style="width:10%">Pontuação</th><th style="width:12%">Nível</th><th>Observações</th></tr>';
-  results.forEach(function(r){var desc=FDESC[r.id]&&FDESC[r.id][r.level]?FDESC[r.id][r.level]:"—";var bc={Baixo:'b-b',Moderado:'b-m',Alto:'b-a',Crítico:'b-c'}[r.level]||'b-b';var bl=getBorderline(r);
+  h+='</table>'+blk12+'<h2>2. Metodologia</h2><p>Instrumento: Guia de Fatores de Riscos Psicossociais Relacionados ao Trabalho (MTE 2025) — 13 domínios psicossociais.</p><table><tr><th>Nível</th><th>Pontuação</th><th>Descrição</th></tr><tr><td><span class="b-b">BAIXO</span></td><td>≤ 2,00</td><td>Situação adequada; sem evidências de risco significativo.</td></tr><tr><td><span class="b-m">MODERADO</span></td><td>≤ 3,00</td><td>Indícios de risco; monitoramento e ações preventivas recomendados.</td></tr><tr><td><span class="b-a">ALTO</span></td><td>≤ 4,00</td><td>Risco relevante; necessidade de inclusão no PGR e ações corretivas.</td></tr><tr><td><span class="b-c">CRÍTICO</span></td><td>&gt; 4,00</td><td>Risco grave; ação imediata obrigatória e inclusão no PGR.</td></tr><tr><td><span class="b-n">SEM EXPOSIÇÃO</span></td><td>—</td><td>Colaborador declarou não estar exposto ao fator (Não se aplica). Não é pontuação zero nem nível de risco; o fator permanece no inventário com a justificativa.</td></tr></table>'+blk34;
+  h+='<h2>3. Resultados</h2><table><tr><th style="width:30%">Fator Psicossocial</th><th style="width:10%">Pontuação</th><th style="width:12%">Nível</th><th style="width:9%">Prob.</th><th style="width:9%">Sev.</th><th>Observações</th></tr>';
+  results.forEach(function(r){var desc=isSemExp(r.level)?semExpObs(r,null,true):(FDESC[r.id]&&FDESC[r.id][r.level]?FDESC[r.id][r.level]:"—");var bc=isSemExp(r.level)?'b-n':({Baixo:'b-b',Moderado:'b-m',Alto:'b-a',Crítico:'b-c'}[r.level]||'b-b');var bl=getBorderline(r);
 var clr=r.level==="Crítico"?"#b91c1c":r.level==="Alto"?"#c2410c":r.level==="Moderado"?"#ca8a04":"#15803d";
 h+='<tr><td><strong>'+r.name+'</strong><div style="font-size:8.5pt;color:#6b7280;font-style:italic;margin-top:2px">'+(FDEF[r.id]||'')+'</div></td>'+'<td style="text-align:center;font-family:monospace;font-weight:700;color:'+r.color+'">'+fmtAvg(r.avg,true)+'</td><td style="text-align:center"><span class="'+bc+'">'+r.level.toUpperCase()+'</span>'+(bl?'<br><span style="font-size:7.5pt;color:#c2410c;font-weight:700">⚡ '+bl+'</span>':'')+'</td><td style="font-size:8.5pt;color:#475569">'+probMap(r.level)+'</td><td style="font-size:8.5pt;color:#475569">'+sevMap(r.level)+'</td><td style="font-size:9.5pt">'+desc+'</td></tr>';});
   h+='</table><h2>4. Análise</h2><p>'+analise+'</p><div class="cbox '+(hasCrit?'cbox-rk':'cbox-ok')+'"><div class="cbox-title">Conclusão para fins de PGR</div><p style="margin:0;font-size:10.5pt">'+conclusao+'</p></div>';
@@ -452,10 +512,10 @@ function buildConsolidatedReportHTML(evals,cfg){
   var empMap={};evals.forEach(function(e){if(e.empresa)empMap[e.empresa]=1;});
   var empresas=Object.keys(empMap).sort().join(" \u00b7 ")||"N\u00e3o informado";
   var blk12='<div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:14px 0"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">O que é a Portaria MTE nº 1.419/2024?</div><p style="font-size:9.5pt;margin:0 0 8px">Em 2024, o Ministério do Trabalho e Emprego atualizou a Norma Regulamentadora nº 1 (NR-1), que trata da gestão de riscos no trabalho. As empresas também precisam identificar, avaliar e tratar os riscos psicossociais — fatores do ambiente de trabalho que podem afetar a saúde mental, como sobrecarga, falta de reconhecimento, assédio ou falta de clareza sobre as funções.</p><p style="font-size:9.5pt;margin:0">Essa exigência passa a valer oficialmente a partir de 26/05/2026 e deve constar no Programa de Gerenciamento de Riscos (PGR) da empresa, da mesma forma que já acontece com riscos físicos, químicos ou ergonômicos. Este relatório é a resposta de <strong>'+escapeHtml(empresas)+'</strong> a essa exigência legal.</p></div><div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:0 0 14px"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Por que aplicamos este questionário</div><p style="font-size:9.5pt;margin:0 0 8px">Este questionário foi aplicado para entender como cada equipe percebe o próprio ambiente de trabalho: carga de tarefas, apoio da liderança, clareza das funções, relações entre colegas e outros fatores que afetam a saúde mental no dia a dia.</p><p style="font-size:9.5pt;margin:0">O objetivo não é avaliar o desempenho individual de ninguém. É um retrato coletivo, usado para identificar onde a empresa precisa agir. As respostas foram tratadas por grupo de função (GHE); em grupos com poucos colaboradores, o resultado recebe tratamento adicional de sigilo, conforme indicado neste relatório.</p></div>';
-  var blk34='<div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:14px 0"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Como interpretar os resultados</div><p style="font-size:9.5pt;margin:0 0 8px">Os fatores avaliados foram classificados em quatro níveis: Baixo, Moderado, Alto e Crítico. Baixo e Moderado indicam pontos que continuam sendo monitorados; Alto e Crítico indicam fatores que entram no plano de ação corretivo, com prazo definido.</p><p style="font-size:9.5pt;margin:0">Um nível Alto ou Crítico em um fator não significa que a equipe está em crise — indica um ponto específico do ambiente de trabalho que precisa de atenção prioritária. Cada fator tem uma ação vinculada, com responsável e prazo, detalhada neste relatório.</p></div><div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:0 0 14px"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Por que priorizamos os níveis Alto e Crítico</div><p style="font-size:9.5pt;margin:0 0 8px">Todos os 13 fatores psicossociais avaliados — independentemente do nível — fazem parte do inventário de riscos da empresa, conforme exige a NR-01 (item 1.5.3.1.1). Cada um foi pontuado, classificado e documentado, inclusive os que estão em nível Baixo ou Moderado.</p><p style="font-size:9.5pt;margin:0">A diferença está na urgência da resposta exigida: Baixo é monitorado periodicamente, sem ação corretiva imediata; Moderado recebe ações preventivas para evitar que o risco evolua; Alto e Crítico exigem plano de ação corretivo, com prazo, responsável e indicador de acompanhamento.</p></div>';
+  var blk34='<div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:14px 0"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Como interpretar os resultados</div><p style="font-size:9.5pt;margin:0 0 8px">Os fatores avaliados foram classificados em quatro níveis: Baixo, Moderado, Alto e Crítico. Baixo e Moderado indicam pontos que continuam sendo monitorados; Alto e Crítico indicam fatores que entram no plano de ação corretivo, com prazo definido.</p><p style="font-size:9.5pt;margin:0">Um nível Alto ou Crítico em um fator não significa que a equipe está em crise — indica um ponto específico do ambiente de trabalho que precisa de atenção prioritária. Cada fator tem uma ação vinculada, com responsável e prazo, detalhada neste relatório.</p></div><div style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:0 0 14px"><div style="font-weight:700;color:#1d4ed8;font-size:10.5pt;margin-bottom:6px">Por que priorizamos os níveis Alto e Crítico</div><p style="font-size:9.5pt;margin:0 0 8px">Todos os 13 fatores psicossociais avaliados — independentemente do nível — fazem parte do inventário de riscos da empresa, conforme exige a NR-01 (item 1.5.3.1.1). Os fatores com exposição foram pontuados, classificados e documentados, inclusive os que estão em nível Baixo ou Moderado. Fatores sem exposição identificada (por exemplo, trabalho remoto em equipes 100% presenciais) permanecem no inventário, registrados com a respectiva justificativa.</p><p style="font-size:9.5pt;margin:0">A diferença está na urgência da resposta exigida: Baixo é monitorado periodicamente, sem ação corretiva imediata; Moderado recebe ações preventivas para evitar que o risco evolua; Alto e Crítico exigem plano de ação corretivo, com prazo, responsável e indicador de acompanhamento.</p></div>';
 
   var h='<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>Relat\u00f3rio Consolidado GHE</title>';
-  h+='<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;font-size:11pt;color:#1a1a1a;background:#fff;line-height:1.55}.page{max-width:210mm;margin:0 auto;padding:18mm 16mm}.header{border-bottom:3px solid #1d4ed8;padding-bottom:14px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-start}.logo{font-size:22pt;font-weight:700;color:#1d4ed8}.logo span{color:#1e3a5f}.logo-sub{font-size:9pt;color:#64748b;margin-top:3px}.nr-badge{background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;padding:5px 10px;font-size:9pt;color:#1d4ed8;font-weight:600;text-align:right;line-height:1.5}h1{font-size:15pt;font-weight:700;color:#0f172a;margin-bottom:4px}.subtitle{font-size:9pt;color:#64748b;margin-bottom:20px}h2{font-size:12pt;font-weight:700;color:#1d4ed8;margin:22px 0 10px;padding-bottom:4px;border-bottom:1px solid #e2e8f0}h3{font-size:11pt;font-weight:700;color:#1d4ed8;margin:16px 0 8px}.ghe-hdr{background:#eff6ff;border-left:4px solid #1d4ed8;padding:10px 14px;border-radius:0 6px 6px 0;margin-bottom:14px}.ghe-lbl{font-size:12pt;font-weight:700;color:#1d4ed8}.ghe-sub{font-size:10pt;color:#475569;margin-top:3px}p{margin-bottom:8px;text-align:justify;font-size:10.5pt}table{width:100%;border-collapse:collapse;font-size:10pt;margin-bottom:12px}th{background:#1e3a5f;color:#fff;padding:7px 9px;text-align:left;font-weight:600;font-size:9pt}td{padding:6px 9px;border:1px solid #e2e8f0;vertical-align:top}tr:nth-child(even) td{background:#f8fafc}.b-b{background:#dcfce7;color:#15803d;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-m{background:#fef9c3;color:#ca8a04;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-a{background:#ffedd5;color:#c2410c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-c{background:#fee2e2;color:#b91c1c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.cbox{border-radius:7px;padding:14px;margin:14px 0;border:2px solid}.cbox-ok{background:#f0fdf4;border-color:#16a34a}.cbox-rk{background:#fef2f2;border-color:#dc2626}.cbox-title{font-weight:700;font-size:11pt;margin-bottom:6px}.sign{margin-top:40px;text-align:center}.sign-line{border-top:1px solid #334155;width:260px;margin:0 auto 6px;padding-top:6px}.footer{margin-top:28px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:8pt;color:#64748b;text-align:center}@media print{body{font-size:10pt}.page{padding:10mm 12mm}}.pa-card{border:1px solid #e5e7eb;border-radius:7px;margin-bottom:10px;overflow:hidden}.pa-hdr{background:#1e3a5f;color:#fff;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:9.5pt;font-weight:600}.pa-body{padding:10px 12px}.pa-def{font-size:8.5pt;color:#6b7280;font-style:italic;margin-bottom:8px}.pa-row{display:grid;grid-template-columns:1fr 80px 80px;gap:5px;padding:6px 8px;border-radius:5px;font-size:8.5pt;background:#f9fafb;border:1px solid #e5e7eb;margin-bottom:4px;align-items:start}.pa-lbl{font-size:7pt;color:#9ca3af;font-weight:600;margin-bottom:2px}.hier{font-size:7.5pt;font-weight:700;padding:1px 6px;border-radius:3px;display:inline-block;margin-bottom:3px}.bimodal{background:#faf5ff;border:1.5px dashed #a78bfa;border-radius:7px;padding:9px 12px;margin:10px 0}.comm-box{background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:12px 0}h3{font-size:11pt;font-weight:700;color:#1d4ed8;margin:16px 0 8px}.ghe-hdr{background:linear-gradient(135deg,#eff6ff,#dbeafe);border-left:5px solid #2563eb;padding:10px 14px;border-radius:0 8px 8px 0;margin:20px 0 12px}.ghe-lbl{font-size:12pt;font-weight:700;color:#1d4ed8}.ghe-sub{font-size:9pt;color:#475569;margin-top:3px}.cbox{page-break-inside:avoid}.pa-card{page-break-inside:avoid}.bimodal{page-break-inside:avoid}.comm-box{page-break-inside:avoid}.ghe-hdr{page-break-after:avoid;page-break-inside:avoid}h2{page-break-after:avoid}h3{page-break-after:avoid}tr{page-break-inside:avoid}div[style*="fef2f2"]{page-break-inside:avoid}.warn-mod{page-break-inside:avoid}</style>';
+  h+='<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;font-size:11pt;color:#1a1a1a;background:#fff;line-height:1.55}.page{max-width:210mm;margin:0 auto;padding:18mm 16mm}.header{border-bottom:3px solid #1d4ed8;padding-bottom:14px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-start}.logo{font-size:22pt;font-weight:700;color:#1d4ed8}.logo span{color:#1e3a5f}.logo-sub{font-size:9pt;color:#64748b;margin-top:3px}.nr-badge{background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;padding:5px 10px;font-size:9pt;color:#1d4ed8;font-weight:600;text-align:right;line-height:1.5}h1{font-size:15pt;font-weight:700;color:#0f172a;margin-bottom:4px}.subtitle{font-size:9pt;color:#64748b;margin-bottom:20px}h2{font-size:12pt;font-weight:700;color:#1d4ed8;margin:22px 0 10px;padding-bottom:4px;border-bottom:1px solid #e2e8f0}h3{font-size:11pt;font-weight:700;color:#1d4ed8;margin:16px 0 8px}.ghe-hdr{background:#eff6ff;border-left:4px solid #1d4ed8;padding:10px 14px;border-radius:0 6px 6px 0;margin-bottom:14px}.ghe-lbl{font-size:12pt;font-weight:700;color:#1d4ed8}.ghe-sub{font-size:10pt;color:#475569;margin-top:3px}p{margin-bottom:8px;text-align:justify;font-size:10.5pt}table{width:100%;border-collapse:collapse;font-size:10pt;margin-bottom:12px}th{background:#1e3a5f;color:#fff;padding:7px 9px;text-align:left;font-weight:600;font-size:9pt}td{padding:6px 9px;border:1px solid #e2e8f0;vertical-align:top}tr:nth-child(even) td{background:#f8fafc}.b-b{background:#dcfce7;color:#15803d;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-n{display:inline-block;text-align:center;line-height:1.25;background:#f1f5f9;color:#475569;font-weight:700;padding:2px 6px;border-radius:4px;font-size:8pt;border:1px solid #cbd5e1}.b-m{background:#fef9c3;color:#ca8a04;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-a{background:#ffedd5;color:#c2410c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.b-c{background:#fee2e2;color:#b91c1c;font-weight:700;padding:2px 7px;border-radius:4px;font-size:9.5pt}.cbox{border-radius:7px;padding:14px;margin:14px 0;border:2px solid}.cbox-ok{background:#f0fdf4;border-color:#16a34a}.cbox-rk{background:#fef2f2;border-color:#dc2626}.cbox-title{font-weight:700;font-size:11pt;margin-bottom:6px}.sign{margin-top:40px;text-align:center}.sign-line{border-top:1px solid #334155;width:260px;margin:0 auto 6px;padding-top:6px}.footer{margin-top:28px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:8pt;color:#64748b;text-align:center}@media print{body{font-size:10pt}.page{padding:10mm 12mm}}.pa-card{border:1px solid #e5e7eb;border-radius:7px;margin-bottom:10px;overflow:hidden}.pa-hdr{background:#1e3a5f;color:#fff;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:9.5pt;font-weight:600}.pa-body{padding:10px 12px}.pa-def{font-size:8.5pt;color:#6b7280;font-style:italic;margin-bottom:8px}.pa-row{display:grid;grid-template-columns:1fr 80px 80px;gap:5px;padding:6px 8px;border-radius:5px;font-size:8.5pt;background:#f9fafb;border:1px solid #e5e7eb;margin-bottom:4px;align-items:start}.pa-lbl{font-size:7pt;color:#9ca3af;font-weight:600;margin-bottom:2px}.hier{font-size:7.5pt;font-weight:700;padding:1px 6px;border-radius:3px;display:inline-block;margin-bottom:3px}.bimodal{background:#faf5ff;border:1.5px dashed #a78bfa;border-radius:7px;padding:9px 12px;margin:10px 0}.comm-box{background:#eff6ff;border:1.5px solid #93c5fd;border-radius:8px;padding:12px 15px;margin:12px 0}h3{font-size:11pt;font-weight:700;color:#1d4ed8;margin:16px 0 8px}.ghe-hdr{background:linear-gradient(135deg,#eff6ff,#dbeafe);border-left:5px solid #2563eb;padding:10px 14px;border-radius:0 8px 8px 0;margin:20px 0 12px}.ghe-lbl{font-size:12pt;font-weight:700;color:#1d4ed8}.ghe-sub{font-size:9pt;color:#475569;margin-top:3px}.cbox{page-break-inside:avoid}.pa-card{page-break-inside:avoid}.bimodal{page-break-inside:avoid}.comm-box{page-break-inside:avoid}.ghe-hdr{page-break-after:avoid;page-break-inside:avoid}h2{page-break-after:avoid}h3{page-break-after:avoid}tr{page-break-inside:avoid}div[style*="fef2f2"]{page-break-inside:avoid}.warn-mod{page-break-inside:avoid}</style>';
   h+='</head><body><div class="page">';
   h+='<div class="header"><div><div class="logo">Psico<span>SST</span></div><div class="logo-sub">Avalia\u00e7\u00e3o de Riscos Psicossociais Ocupacionais</div></div><div class="nr-badge">NR-1 \u00b7 Portaria MTE n\u00ba 1.419/2024<br>Subitem 1.5.3.1.4 \u00b7 GRO/PGR<br>Vig\u00eancia: 26/05/2026</div></div>';
   h+='<h1>RELAT\u00d3RIO CONSOLIDADO DE AVALIA\u00c7\u00c3O DOS RISCOS PSICOSSOCIAIS NO TRABALHO \u2014 GHE</h1>';
@@ -480,7 +540,8 @@ function buildConsolidatedReportHTML(evals,cfg){
   h+='<tr><td><span class="b-b">BAIXO</span></td><td>\u2264 2,00</td><td>Improv\u00e1vel</td><td>Baixa</td><td>Monitoramento peri\u00f3dico.</td></tr>';
   h+='<tr><td><span class="b-m">MODERADO</span></td><td>\u2264 3,00</td><td>Pouco prov\u00e1vel</td><td>Moderada</td><td>A\u00e7\u00f5es preventivas recomendadas.</td></tr>';
   h+='<tr><td><span class="b-a">ALTO</span></td><td>\u2264 4,00</td><td>Prov\u00e1vel</td><td>Alta</td><td><strong>Inclus\u00e3o obrigat\u00f3ria no PGR. Plano de a\u00e7\u00e3o em 30 dias.</strong></td></tr>';
-  h+='<tr><td><span class="b-c">CR\u00cdTICO</span></td><td>> 4,00</td><td>Muito prov\u00e1vel</td><td>Alta</td><td><strong>A\u00e7\u00e3o imediata obrigat\u00f3ria.</strong></td></tr>';
+  h+='<tr><td><span class="b-c">CR\u00cdTICO</span></td><td>> 4,00</td><td>Muito provável</td><td>Alta</td><td><strong>Ação imediata obrigatória.</strong></td></tr>';
+  h+='<tr><td><span class=\"b-n\">SEM EXPOSIÇÃO</span></td><td>—</td><td>—</td><td>—</td><td>Todos os respondentes do GHE declararam não estar expostos ao fator (Não se aplica). Não é pontuação zero nem nível de risco: o fator permanece no inventário, com justificativa, e deve ser reavaliado se o regime de trabalho mudar.</td></tr>';
   h+='</table>';
   h+=blk34;
 
@@ -502,7 +563,7 @@ function buildConsolidatedReportHTML(evals,cfg){
 
   setList.forEach(function(setor,sIdx){
     var se=setMap[setor];var sN=se.length;
-    var results=computeConsolidated(se);
+    var results=computeConsolidated(se);var tele=setorTeleFlag(se);
     var worst=getWorstLevel(results);
     var hasCrit=results.some(function(r){return r.level==="Alto"||r.level==="Cr\u00edtico";});
     var funcMap={};se.forEach(function(e){if(e.cargo)funcMap[e.cargo]=1;});
@@ -530,13 +591,13 @@ function buildConsolidatedReportHTML(evals,cfg){
 
     h+='<table><tr><th style="width:25%">Fator Psicossocial</th><th style="width:9%">M\u00e9dia</th><th style="width:10%">N\u00edvel</th><th style="width:9%">Prob.</th><th style="width:9%">Sev.</th><th>Observa\u00e7\u00f5es</th></tr>';
     results.forEach(function(r){
-      var desc=FDESC[r.id]&&FDESC[r.id][r.level]?FDESC[r.id][r.level]:"\u2014";
-      var bc={Baixo:"b-b",Moderado:"b-m",Alto:"b-a","Cr\u00edtico":"b-c"}[r.level]||"b-b";
-      var color=r.level==="Cr\u00edtico"?"#b91c1c":r.level==="Alto"?"#c2410c":r.level==="Moderado"?"#ca8a04":"#15803d";
-      var bl=getBorderline(r);
+      var desc=r.semExp?semExpObs(r,tele,false):((FDESC[r.id]&&FDESC[r.id][r.level]?FDESC[r.id][r.level]:"—")+(r.parcial?'<div style="font-size:8pt;color:#475569;margin-top:3px">'+parcialObs(r,tele)+'</div>':''));
+      var bc=r.semExp?"b-n":({Baixo:"b-b",Moderado:"b-m",Alto:"b-a","Crítico":"b-c"}[r.level]||"b-b");
+      var color=r.semExp?"#64748b":r.level==="Crítico"?"#b91c1c":r.level==="Alto"?"#c2410c":r.level==="Moderado"?"#ca8a04":"#15803d";
+      var bl=hideAvg(r)?null:getBorderline(r);
       var rowBg=(r.level==="Alto"||r.level==="Cr\u00edtico")?' style="background:#fff9f5"':'';
       h+='<tr'+rowBg+'><td><strong>'+r.name+'</strong><div style="font-size:8pt;color:#6b7280;font-style:italic;margin-top:2px;line-height:1.3">'+(FDEF[r.id]||'')+'</div></td>'
-        +'<td style="text-align:center;font-family:monospace;font-weight:700;color:'+color+'">'+fmtAvg(r.avg,true)+'</td>'
+        +'<td style="text-align:center;font-family:monospace;font-weight:700;color:'+color+'">'+fmtAvgRel(r,true)+'</td>'
         +'<td style="text-align:center"><span class="'+bc+'">'+r.level.toUpperCase()+'</span>'+(bl?'<br><span style="font-size:7.5pt;color:#c2410c;font-weight:700">\u26a1 '+bl+'</span>':'')+'</td>'
         +'<td style="font-size:8.5pt;color:#475569">'+probMap(r.level)+'</td>'
         +'<td style="font-size:8.5pt;color:#475569">'+sevMap(r.level)+'</td>'
@@ -545,13 +606,16 @@ function buildConsolidatedReportHTML(evals,cfg){
     h+='</table>';
 
     var analise='A an\u00e1lise dos dados coletados de <strong>'+sN+' trabalhador'+(sN>1?'es':'')+'</strong> ';
-    if(!hasCrit){if(mod.length){analise+='indica ambiente predominantemente saudável, sem fatores em nível Alto ou Crítico. Foram identificados <strong>'+mod.length+' fator(es) em nível Moderado</strong>: '+mod.map(function(r){return r.name;}).join(', ')+', recomendando-se ações preventivas e monitoramento contínuo.';}else{analise+='indica ambiente saudável. Todos os 13 domínios apresentaram escores na faixa <strong>Baixo</strong>.';}}
+    if(!hasCrit){if(mod.length){analise+='indica ambiente predominantemente saudável, sem fatores em nível Alto ou Crítico. Foram identificados <strong>'+mod.length+' fator(es) em nível Moderado</strong>: '+mod.map(function(r){return r.name;}).join(', ')+', recomendando-se ações preventivas e monitoramento contínuo.';}else{analise+='indica ambiente saudável. Todos os '+results.filter(function(r){return r.avg!=null;}).length+' fatores com exposição apresentaram escores na faixa <strong>Baixo</strong>.';}}
     else{
       analise+='revela fatores de risco que requerem aten\u00e7\u00e3o. ';
       if(crit.length)analise+='Foram identificados <strong>'+crit.length+' fator(es) em n\u00edvel Cr\u00edtico</strong>: '+crit.map(function(r){return r.name;}).join(', ')+'. ';
       if(alto.length)analise+='Foram identificados <strong>'+alto.length+' fator(es) em n\u00edvel Alto</strong>: '+alto.map(function(r){return r.name;}).join(', ')+'. ';
       if(mod.length)analise+='Adicionalmente, <strong>'+mod.length+' fator(es) em Moderado</strong>: '+mod.map(function(r){return r.name;}).join(', ')+'.';
     }
+    var semE=results.filter(function(r){return r.semExp;}),parc=results.filter(function(r){return r.parcial;});
+    if(semE.length)analise+=' '+(semE.length>1?'Os fatores ':'O fator ')+semE.map(function(r){return r.name;}).join(', ')+(semE.length>1?' foram registrados':' foi registrado')+' como <strong>sem exposição identificada</strong> neste GHE (respondentes declararam trabalho exclusivamente presencial).';
+    if(parc.length)analise+=' '+parc.map(function(r){return r.name+' foi avaliado com base em '+r.n+' de '+r.N+' respondentes expostos';}).join('; ')+'.';
     if(bim)analise+='<br><br><strong>Bimodal:</strong> Subcarga e Sobrecarga em Alto simultaneamente indicam distribui\u00e7\u00e3o desigual de tarefas.';
     h+='<h3>An\u00e1lise</h3><p style="font-size:9.5pt">'+analise+'</p>';
 
@@ -665,7 +729,13 @@ function goPanel(){if(!S.authUser){S.screen="login";render();return;}S.screen="p
 function goDetail(key){if(!S.authUser){S.screen="login";render();return;}S.selKey=key;S.inventory="";S.detailTab="resultados";S.noteInput="";S.screen="detail";render();}
 function goSettings(){if(!S.authUser){S.screen="login";render();return;}S.screen="settings";render();}
 function goConsolidated(){if(!S.authUser){S.screen="login";render();return;}S.screen="consolidated";render();}
-function setAnswer(q,v){S.answers[q]=v;render();}
+function setAnswer(q,v){
+  S.answers[q]=v;
+  /* Perguntas remotas do mesmo fator: "Não se aplica" vale para todas; ao responder uma com nota, as outras deixam de ser N/A e precisam ser respondidas */
+  var qq=GM_Q.find(function(x){return x.id===q;});
+  if(qq&&qq.remote===true){GM_Q.forEach(function(o){if(o.remote===true&&o.f===qq.f&&o.id!==q){if(v==="na")S.answers[o.id]="na";else if(S.answers[o.id]==="na")delete S.answers[o.id];}});}
+  render();
+}
 function setSearch(v){
   S.search=v;
   var el=document.getElementById("search-inp"),pos=el?el.selectionStart:0;
@@ -719,7 +789,7 @@ function marcarEnviado(){try{localStorage.setItem(STORAGE_KEY,Date.now().toStrin
 function loadEvals(){
   if(!DB)return;
   DB.ref("avaliacoes").orderByChild("timestamp").on("value",function(snap){
-    var ev=[];snap.forEach(function(c){var d=c.val();d.key=c.key;ev.push(d);});
+    var ev=[];snap.forEach(function(c){var d=c.val();d.key=c.key;d.results=normResults(d.results);ev.push(d);});
     S.evals=ev.reverse();
     if(["panel","consolidated","detail"].indexOf(S.screen)>=0)render();
   });
@@ -880,13 +950,14 @@ function buildPGR(evals,fname,isConsolidated){
     var funcoesList=Object.keys(funcoesMap).sort();
     var funcoesText=funcoesList.join("\n");
     var N=setorEvals.length;
-    var results=computeConsolidated(setorEvals);
+    var results=computeConsolidated(setorEvals);var tele=setorTeleFlag(setorEvals);
 
     if(N<3){h+='<tr><td colspan="'+COLS+'" style="background:rgba(220,38,38,0.1);color:#fca5a5;font-size:9pt;padding:5px 14px;border:1px solid rgba(220,38,38,0.3)">⚠ Amostra reduzida ('+N+' avaliação'+(N>1?'ões':'')+') — sem representatividade e sem garantia de anonimato.</td></tr>';}
     var rIdx=0;
     results.forEach(function(r,i){
-      if(r.level==="N/A")return;
-      var prev=(PREV[r.id]||[]).map(function(p){return"• "+p;}).join("\n");
+      var semE=!!r.semExp;
+      var prev=semE?"Sem medida no momento. Reavaliar se houver adoção de teletrabalho ou trabalho isolado.":(PREV[r.id]||[]).map(function(p){return"• "+p;}).join("\n");
+      var obsFonte=semE?semExpObs(r,tele,false):parcialObs(r,tele);
       var bg=lBg(r.level),fg=lColor(r.level),bd=lBd(r.level);
       var rb=(r.level==="Alto"||r.level==="Crítico")?"#111827":"#0d1b2a";
       var isRisk=r.level==="Alto"||r.level==="Crítico";
@@ -896,9 +967,9 @@ function buildPGR(evals,fname,isConsolidated){
       h+='<td style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;vertical-align:middle;border:1px solid '+bd+'">'+( ++rIdx)+'</td>';
       /* Setor e Funções — somente na primeira linha do bloco (rowspan=13) */
       if(i===0){
-        h+='<td rowspan="13" style="background:#0f2a47;color:#60a5fa;font-weight:bold;'
+        h+='<td rowspan="'+results.length+'" style="background:#0f2a47;color:#60a5fa;font-weight:bold;'
           +'vertical-align:middle;text-align:center;border:2px solid #1e3a5f;padding:8px 6px">'+escapeHtml(setor)+'</td>';
-        h+='<td rowspan="13" style="background:#f1f5f9;color:#93c5fd;font-size:9pt;'
+        h+='<td rowspan="'+results.length+'" style="background:#f1f5f9;color:#93c5fd;font-size:9pt;'
           +'vertical-align:top;border:1px solid #e2e8f0;padding:8px 6px;white-space:pre-line">'+escapeHtml(funcoesText)
           +'<br/><span style="color:#475569;font-size:8pt;font-style:normal">'
           +N+' avaliação'+(N>1?'ões':'')+'</span></td>';
@@ -906,7 +977,7 @@ function buildPGR(evals,fname,isConsolidated){
       /* Fator de Risco */
       h+='<td style="background:'+rb+';color:#0f172a;font-weight:bold;border:1px solid #e2e8f0">'+r.name+'</td>';
       /* Fonte */
-      h+='<td style="background:'+rb+';color:#64748b;font-size:9pt;border:1px solid #e2e8f0">'+getHazardSource(r.id)+'</td>';
+      h+='<td style="background:'+rb+';color:#64748b;font-size:9pt;border:1px solid #e2e8f0">'+getHazardSource(r.id)+(obsFonte?'<br/><span style="color:#475569;font-size:8pt;font-style:italic">'+escapeHtml(obsFonte)+'</span>':'')+'</td>';
       /* Lesões */
       h+='<td style="background:'+rb+';color:#64748b;border:1px solid #e2e8f0">'+(r.cons||"")+'</td>';
       /* Prob / Sev / Nível */
@@ -914,16 +985,16 @@ function buildPGR(evals,fname,isConsolidated){
       h+='<td style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;border:1px solid '+bd+'">'+sevMap(r.level)+'</td>';
       h+='<td style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;border:1px solid '+bd+'">'+r.level+'</td>';
       /* Pontuação */
-      h+='<td style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;font-family:monospace;border:1px solid '+bd+'">'+fmtAvg(r.avg,true)+'</td>';
+      h+='<td style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;font-family:monospace;border:1px solid '+bd+'">'+fmtAvgRel(r,true)+'</td>';
       /* Medidas existentes */
-      h+='<td style="background:'+rb+';color:#475569;font-size:9pt;border:1px solid #e2e8f0;font-style:italic">A preencher</td>';
+      h+='<td style="background:'+rb+';color:#475569;font-size:9pt;border:1px solid #e2e8f0;font-style:italic">'+(semE?'Não aplicável':'A preencher')+'</td>';
       /* Medidas recomendadas */
       h+='<td style="background:'+rb+';color:#64748b;font-size:9pt;border:1px solid #e2e8f0">'+prev+'</td>';
       /* Responsável / Prazo */
-      h+='<td style="background:'+rb+';color:#475569;border:1px solid #e2e8f0;font-style:italic">A preencher</td>';
-      h+='<td style="background:'+rb+';color:#475569;border:1px solid #e2e8f0;font-style:italic">A preencher</td>';
+      h+='<td style="background:'+rb+';color:#475569;border:1px solid #e2e8f0;font-style:italic">'+(semE?'—':'A preencher')+'</td>';
+      h+='<td style="background:'+rb+';color:#475569;border:1px solid #e2e8f0;font-style:italic">'+(semE?'Revisão do PGR':'A preencher')+'</td>';
       /* Situação */
-      h+='<td style="background:'+rb+';color:'+(isRisk?'#F59E0B':'#22C55E')+';border:1px solid #e2e8f0;font-weight:bold;text-align:center">'+(isRisk?'Pendente':'OK')+'</td>';
+      h+='<td style="background:'+rb+';color:'+(semE?'#64748b':isRisk?'#F59E0B':'#22C55E')+';border:1px solid #e2e8f0;font-weight:bold;text-align:center">'+(semE?'Sem exposição':isRisk?'Pendente':'OK')+'</td>';
       h+='</tr>';
 
       if(isRisk)allPriority.push({setor:setor,funcoesText:funcoesText,n:N,r:r});
@@ -953,7 +1024,7 @@ function buildPGR(evals,fname,isConsolidated){
           h+='<td rowspan="'+prvs.length+'" style="background:#ffffff;color:#64748b;text-align:center;vertical-align:middle;border:1px solid #e2e8f0">'+item.n+'</td>';
           h+='<td rowspan="'+prvs.length+'" style="background:'+bg+';color:'+fg+';font-weight:bold;vertical-align:middle;border:1px solid '+bd+'">'+item.r.name+'</td>';
           h+='<td rowspan="'+prvs.length+'" style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;vertical-align:middle;border:1px solid '+bd+'">'+item.r.level+'</td>';
-          h+='<td rowspan="'+prvs.length+'" style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;vertical-align:middle;font-family:monospace;border:1px solid '+bd+'">'+item.fmtAvg(r.avg,true)+'</td>';
+          h+='<td rowspan="'+prvs.length+'" style="background:'+bg+';color:'+fg+';font-weight:bold;text-align:center;vertical-align:middle;font-family:monospace;border:1px solid '+bd+'">'+fmtAvgRel(item.r,true)+'</td>';
         }
         h+='<td style="background:#ffffff;color:#1e293b;border:1px solid #e2e8f0">'+medida+'</td>'
           +'<td style="background:#ffffff;color:#64748b;border:1px solid #e2e8f0">'+getHierarchy(medida)+'</td>'
@@ -1119,7 +1190,7 @@ function screenQuestionnaire(){
   pageQs.forEach(function(q){
     var qn=GM_Q.indexOf(q)+1,isRemote=q.remote===true;
     h+='<div class="card" style="padding:18px">';
-    if(isRemote){h+='<div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:10px 14px;margin-bottom:12px;display:flex;gap:10px;align-items:flex-start"><span style="font-size:18px;flex-shrink:0;margin-top:1px">🏠</span><div><div style="color:#F59E0B;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;margin-bottom:3px">Pergunta para trabalho remoto / híbrido</div><div style="color:#64748b;font-size:13px;line-height:1.5">Se trabalha <strong style="color:#1e293b">100% presencialmente</strong>, selecione <strong style="color:#F59E0B">Não se aplica</strong>.</div></div></div>';}
+    if(isRemote){h+='<div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:10px 14px;margin-bottom:12px;display:flex;gap:10px;align-items:flex-start"><span style="font-size:18px;flex-shrink:0;margin-top:1px">🏠</span><div><div style="color:#F59E0B;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;margin-bottom:3px">Pergunta para trabalho remoto / híbrido</div><div style="color:#64748b;font-size:13px;line-height:1.5">Se trabalha <strong style="color:#1e293b">100% presencialmente</strong>, selecione <strong style="color:#F59E0B">Não se aplica</strong> (vale para as duas perguntas deste bloco).</div></div></div>';}
     h+='<div style="display:flex;gap:10px;margin-bottom:14px"><span class="mono" style="color:#3b82f6;font-size:13px;font-weight:700;flex-shrink:0">'+qn+'.</span><p style="color:#0f172a;font-size:15px;line-height:1.7;margin:0;font-weight:500">'+q.text+'</p></div>';
     h+='<div style="display:flex;gap:5px">';
     for(var v=1;v<=5;v++){h+='<button class="scl-btn'+(ans[q.id]===v?' on':'')+'" onclick="setAnswer(\''+q.id+'\','+v+')"><div style="font-size:15px;font-weight:700;font-family:\'IBM Plex Mono\',monospace">'+v+'</div><div style="font-size:10px;margin-top:2px">'+SLB[v-1]+'</div></button>';}
@@ -1413,7 +1484,7 @@ function screenDetail(){
   /* Aba Resultados */
   h+='<div class="dtab-panel'+(S.detailTab==="resultados"?" active":"")+'">'
     +'<div class="card"><h3>Todos os 13 Fatores</h3>';
-  results.forEach(function(r){h+='<div class="dim-row"><div style="flex:1;color:#1e293b;font-size:13px;min-width:0">'+r.name+'</div><div style="width:100px;height:6px;background:#1e3a5f;border-radius:3px;flex-shrink:0"><div style="height:100%;width:'+(r.avg/5*100)+'%;background:'+r.color+';border-radius:3px"></div></div><span class="mono" style="color:'+r.color+';font-size:13px;font-weight:600;min-width:32px;text-align:right">'+fmtAvg(r.avg)+'</span>'+badge(r.level,null)+'</div>';});
+  results.forEach(function(r){h+='<div class="dim-row"><div style="flex:1;color:#1e293b;font-size:13px;min-width:0">'+r.name+'</div><div style="width:100px;height:6px;background:#1e3a5f;border-radius:3px;flex-shrink:0"><div style="height:100%;width:'+(r.avg!=null?r.avg/5*100:0)+'%;background:'+r.color+';border-radius:3px"></div></div><span class="mono" style="color:'+r.color+';font-size:13px;font-weight:600;min-width:32px;text-align:right">'+fmtAvg(r.avg)+'</span>'+badge(r.level,null)+'</div>';});
   h+='</div>'
     +'<div class="card"><h3>Tabela Detalhada</h3><table><thead><tr><th>Fator de Risco</th><th>Pontuação</th><th>Probabilidade</th><th>Severidade</th><th>Nível</th></tr></thead><tbody>'+results.map(function(r){return'<tr><td>'+r.name+'</td><td class="mono" style="color:'+r.color+';font-weight:700">'+fmtAvg(r.avg)+'</td><td style="color:#64748b">'+probMap(r.level)+'</td><td style="color:#64748b">'+sevMap(r.level)+'</td><td>'+badge(r.level,null)+'</td></tr>';}).join('')+'</tbody></table></div>'
     +'</div>';
@@ -1553,7 +1624,7 @@ function catEmpresasTodas(){
 }
 function catSetoresTodos(empresaId){
   var d=(S.catalogo.setores||{})[empresaId]||{},out=[];
-  Object.keys(d).forEach(function(id){out.push({id:id,nome:d[id].nome,ativo:d[id].ativo!==false});});
+  Object.keys(d).forEach(function(id){out.push({id:id,nome:d[id].nome,ativo:d[id].ativo!==false,tele:(typeof d[id].teletrabalho==="boolean"?d[id].teletrabalho:null)});});
   return out.sort(function(a,b){return a.nome.localeCompare(b.nome);});
 }
 function catCargosTodos(empresaId,setorId){
@@ -1608,6 +1679,12 @@ function addSetor(){
 function toggleSetorAtivo(empresaId,setorId){
   if(!DB)return;var s=(S.catalogo.setores[empresaId]||{})[setorId];if(!s)return;
   DB.ref('catalogo/setores/'+empresaId+'/'+setorId+'/ativo').set(s.ativo===false,function(){loadCatalogo(function(){render();});});
+}
+/* Regime do setor: '' = não informado · 's' = possui teletrabalho/trabalho isolado · 'n' = não possui */
+function setSetorTele(empresaId,setorId,v){
+  if(!DB)return;var ref=DB.ref('catalogo/setores/'+empresaId+'/'+setorId+'/teletrabalho');
+  var p=v===''?ref.remove():ref.set(v==='s');
+  p.then(function(){S.cadMsg='ok:Regime de trabalho do setor atualizado.';loadCatalogo(function(){render();});}).catch(function(e){S.cadMsg='erro:'+e.message;render();});
 }
 function cadSelecionarSetor(id){S.cadSelSetor=id;S.cadNovoCargo='';S.cadMsg='';render();}
 
@@ -2137,9 +2214,13 @@ function screenSettings(){
         +(setoresAdm.length?'<div style="margin-bottom:14px">'+setoresAdm.map(function(s){
             return '<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:'+(S.cadSelSetor===s.id?'#eff6ff':'#f8fafc')+';border:1px solid '+(S.cadSelSetor===s.id?'#93c5fd':'#e2e8f0')+';border-radius:6px;margin-bottom:6px;cursor:pointer" onclick="cadSelecionarSetor(\''+s.id+'\')">'
               +'<span style="font-size:13px;color:'+(s.ativo?'#1e293b':'#94a3b8')+'">'+escapeHtml(s.nome)+(s.ativo?'':' <span style="font-size:11px">(inativo)</span>')+'</span>'
+              +'<div style="display:flex;gap:6px;align-items:center">'
+              +'<select class="sel" title="Teletrabalho ou trabalho isolado neste setor" style="font-size:11px;padding:3px 6px;width:auto" onclick="event.stopPropagation()" onchange="setSetorTele(\''+S.cadSelEmpresa+'\',\''+s.id+'\',this.value)">'
+              +[['','Remoto/isolado: não informado'],['s','Remoto/isolado: Sim'],['n','Remoto/isolado: Não']].map(function(o){var cur=s.tele===true?'s':s.tele===false?'n':'';return'<option value="'+o[0]+'"'+(cur===o[0]?' selected':'')+'>'+o[1]+'</option>';}).join('')
+              +'</select>'
               +'<button class="btn-s" style="font-size:11px;padding:3px 10px" onclick="event.stopPropagation();toggleSetorAtivo(\''+S.cadSelEmpresa+'\',\''+s.id+'\')">'+(s.ativo?'Desativar':'Reativar')+'</button>'
-              +'</div>';
-          }).join('')+'</div>'
+              +'</div></div>';
+          }).join('')+'<p style="color:#64748b;font-size:12px;margin:8px 0 0">Remoto/isolado: informe se o setor tem teletrabalho ou trabalho isolado. Serve para conferir as respostas "Não se aplica" do fator Trabalho remoto e isolado; se houver divergência, o painel consolidado avisa.</p></div>'
           :'<p style="color:#64748b;font-size:13px;margin-bottom:14px">Nenhum setor cadastrado ainda nesta empresa.</p>')
         +'<div style="display:flex;gap:8px">'
         +'<input id="cadNovoSetorInp" class="inp" placeholder="Nome do novo setor" style="flex:1;font-size:13px" value="'+escapeHtml(S.cadNovoSetor||'')+'" oninput="S.cadNovoSetor=this.value"/>'
@@ -2179,15 +2260,18 @@ function screenConsolidated(){
   if(!n)return'<div><div class="panel-topbar no-print"><div class="logo">Psico<span>SST</span></div><div class="panel-nav"><button class="nav-btn" onclick="goPanel()">← Painel</button></div></div><div style="padding:32px 20px"><div class="empty-state"><div class="icon">👥</div><h3>Nenhuma avaliação para consolidar</h3></div></div></div>';
   var cons=computeConsolidated(filtered);var lc2={};cons.forEach(function(r){lc2[r.level]=(lc2[r.level]||0)+1;});var priority=cons.filter(function(r){return r.level==="Alto"||r.level==="Crítico";});
   var warnSmall=filtered.length<3;
+  var teleAlerts=[],gmap={};filtered.forEach(function(e){var s=e.setor||"Não informado";(gmap[s]=gmap[s]||[]).push(e);});
+  Object.keys(gmap).sort().forEach(function(s){var tl=setorTeleFlag(gmap[s]);computeConsolidated(gmap[s]).forEach(function(r){var a=teleAlerta(r,tl);if(a)teleAlerts.push('<strong style="color:#0f172a">'+escapeHtml(s)+'</strong> — '+r.name+': '+a);});});
   return'<div>'
     +'<div class="panel-topbar no-print"><div class="logo">Psico<span>SST</span></div><div class="panel-nav"><button class="nav-btn" onclick="goPanel()">← Painel</button><button class="btn-g" onclick="openConsolidatedReport()" style="padding:7px 14px;font-size:13px">📋 Relatório GHE</button><button class="btn-g" onclick="exportExcelConsolidated()" style="padding:7px 14px;font-size:13px">⬇ Excel PGR</button><button class="btn-amber" onclick="window.print()">🖨 Tela</button></div></div>'
     +'<div class="wrap"><div style="margin-bottom:18px"><span class="tag">Relatório Consolidado GHE</span><h2 style="margin-top:8px">'+n+' Colaborador'+(n>1?'es':'')+' Avaliado'+(n>1?'s':'')+'</h2></div>'
     +(warnSmall?'<div class="warn" style="margin-bottom:16px"><div class="warn-t">⚠ ATENÇÃO — Amostra Reduzida</div><p style="color:#64748b;font-size:13px;margin:0">Este GHE possui apenas <strong style="color:#0f172a">'+n+'</strong> avaliação'+(n>1?'ões':'')+'. Com menos de 3 respondentes, os resultados <strong style="color:#0f172a">não garantem o anonimato</strong> e não são estatisticamente representativos.</p></div>':'')
+    +(teleAlerts.length?'<div class="warn" style="margin-bottom:16px"><div class="warn-t">⚠ Divergência entre cadastro e respostas (trabalho remoto/isolado)</div>'+teleAlerts.map(function(a){return'<p style="color:#64748b;font-size:13px;margin:4px 0 0">'+a+'</p>';}).join('')+'<p style="color:#64748b;font-size:12px;margin:8px 0 0">Confirme o regime de trabalho com a empresa antes de emitir o relatório. O ajuste é feito em Cadastros → Setores.</p></div>':'')
     +'<div class="stat-grid" style="margin-bottom:18px">'+['Crítico','Alto','Moderado','Baixo'].map(function(l){return'<div class="stat-card'+(l==="Crítico"?" crit":l==="Alto"?" alto":"")+'" ><div class="stat-val" style="color:'+lColor(l)+'">'+(lc2[l]||0)+'</div><div class="stat-lbl">'+l+'</div></div>';}).join('')+'</div>'
-    +'<div class="grid2" style="margin-bottom:18px"><div class="card"><h3>Distribuição</h3>'+donutChart(lc2,cons.length)+'</div><div class="card"><h3>Top Críticos</h3>'+cons.slice().sort(function(a,b){return b.avg-a.avg;}).slice(0,5).map(function(r){return'<div class="dim-row"><div style="flex:1;color:#1e293b;font-size:12px;min-width:0">'+r.name+'</div><div style="width:80px;height:5px;background:#1e3a5f;border-radius:3px;flex-shrink:0"><div style="height:100%;width:'+(r.avg/5*100)+'%;background:'+r.color+';border-radius:3px"></div></div><span class="mono" style="color:'+r.color+';font-size:12px;font-weight:600;min-width:28px;text-align:right">'+fmtAvg(r.avg)+'</span></div>';}).join('')+'</div></div>'
+    +'<div class="grid2" style="margin-bottom:18px"><div class="card"><h3>Distribuição</h3>'+donutChart(lc2,cons.length)+'</div><div class="card"><h3>Top Críticos</h3>'+cons.filter(function(r){return r.avg!=null;}).sort(function(a,b){return b.avg-a.avg;}).slice(0,5).map(function(r){return'<div class="dim-row"><div style="flex:1;color:#1e293b;font-size:12px;min-width:0">'+r.name+'</div><div style="width:80px;height:5px;background:#1e3a5f;border-radius:3px;flex-shrink:0"><div style="height:100%;width:'+(r.avg/5*100)+'%;background:'+r.color+';border-radius:3px"></div></div><span class="mono" style="color:'+r.color+';font-size:12px;font-weight:600;min-width:28px;text-align:right">'+fmtAvg(r.avg)+'</span></div>';}).join('')+'</div></div>'
     +'<div class="card"><h3>Gráfico Completo</h3>'+barChart(cons)+'</div>'
     +(priority.length?'<div class="card"><h3>⚠ Fatores Prioritários</h3>'+priority.map(function(r){return'<div style="border-left:3px solid '+r.color+';padding-left:14px;margin-bottom:14px"><div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:6px;flex-wrap:wrap"><div><div style="color:#0f172a;font-size:14px;font-weight:600">'+r.name+'</div><div style="color:#64748b;font-size:12px">'+r.cons+'</div></div>'+badge(r.level,r.avg)+'</div>'+(PREV[r.id]||[]).slice(0,3).map(function(p,pi){return'<div class="prev-item"'+(pi===0?' style="border-top:1px solid #e2e8f0"':'')+'><span style="color:#3b82f6;font-weight:700;flex-shrink:0">›</span>'+p+'</div>';}).join('')+'</div>';}).join('')+'</div>':'')
-    +'<div class="card"><h3>Tabela Completa</h3><table><thead><tr><th>Fator</th><th>Média</th><th>Nível</th><th>N</th><th style="min-width:100px">Distribuição</th></tr></thead><tbody>'+cons.map(function(r){return'<tr><td>'+r.name+'</td><td class="mono" style="color:'+r.color+';font-weight:700">'+fmtAvg(r.avg)+'</td><td>'+badge(r.level,null)+'</td><td class="mono" style="color:#475569">'+r.n+'</td><td style="font-size:11px">'+fmtDist(filtered,r.id)+'</td></tr>';}).join('')+'</tbody></table></div>'
+    +'<div class="card"><h3>Tabela Completa</h3><table><thead><tr><th>Fator</th><th>Média</th><th>Nível</th><th>N</th><th style="min-width:100px">Distribuição</th></tr></thead><tbody>'+cons.map(function(r){return'<tr><td>'+r.name+'</td><td class="mono" style="color:'+r.color+';font-weight:700">'+fmtAvg(r.avg)+'</td><td>'+badge(r.level,null)+'</td><td class="mono" style="color:#475569">'+(r.nNA?r.n+'/'+r.N:r.n)+'</td><td style="font-size:11px">'+fmtDist(filtered,r.id)+'</td></tr>';}).join('')+'</tbody></table></div>'
     +'<div class="warn"><div class="warn-t">⚠ AVISO</div><p style="color:#64748b;font-size:12px;margin:0">Relatório preliminar. Revisar por profissional habilitado em SST.</p></div>'
     +'</div></div>';
 }
